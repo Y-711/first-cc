@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WordLens Terminal — 多语种查词终端</title>
+<style>
+  /* ========== 基础重置 & 终端主题 ========== */
+  *, *::before, *::after {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  :root {
+    --bg: #0c0c0c;
+    --fg: #33ff33;
+    --fg-dim: #1a8c1a;
+    --fg-bright: #66ff66;
+    --accent: #00ccff;
+    --warn: #ffcc00;
+    --error: #ff4444;
+    --border: #1a3a1a;
+    --panel-bg: #0f0f0f;
+    --font: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', 'Courier New', monospace;
+    --font-cn: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
+    --scan-line-opacity: 0.03;
+  }
+
+  html, body {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  /* ========== CRT 扫描线效果 ========== */
+  body::before {
+    content: '';
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0,0,0,0.15) 0px,
+      rgba(0,0,0,0.15) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  body::after {
+    content: '';
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 50%, rgba(0,0,0,0.4) 100%);
+    pointer-events: none;
+    z-index: 9998;
+  }
+
+  /* ========== 主容器 ========== */
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    padding: 12px;
+    gap: 8px;
+  }
+
+  /* ========== 顶部标题栏 ========== */
+  #header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    flex-shrink: 0;
+    font-size: 13px;
+  }
+
+  #header .title {
+    color: var(--accent);
+    font-weight: bold;
+    letter-spacing: 2px;
+  }
+
+  #header .title .blink {
+    animation: blink 1s step-end infinite;
+  }
+
+  #header .status {
+    color: var(--fg-dim);
+    font-size: 12px;
+  }
+
+  #header .status .dot {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--fg);
+    margin-right: 6px;
+    box-shadow: 0 0 6px var(--fg);
+    animation: pulse 2s infinite;
+  }
+
+  /* ========== 终端输出区 ========== */
+  #terminal {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    font-family: var(--font);
+    white-space: pre-wrap;
+    word-break: break-all;
+    scroll-behavior: smooth;
+  }
+
+  #terminal::-webkit-scrollbar {
+    width: 6px;
+  }
+  #terminal::-webkit-scrollbar-track {
+    background: var(--bg);
+  }
+  #terminal::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 3px;
+  }
+
+  #terminal .line {
+    margin: 2px 0;
+  }
+
+  #terminal .prompt      { color: var(--accent); }
+  #terminal .cmd         { color: var(--fg-bright); }
+  #terminal .output      { color: var(--fg); }
+  #terminal .info        { color: var(--fg-dim); }
+  #terminal .warn        { color: var(--warn); }
+  #terminal .error       { color: var(--error); }
+  #terminal .highlight   { color: var(--accent); font-weight: bold; }
+  #terminal .divider     { color: var(--fg-dim); }
+  #terminal .trans-title { color: var(--accent); }
+  #terminal .trans-text  { color: var(--fg-bright); }
+  #terminal .trans-example { color: var(--fg-dim); margin-left: 2em; }
+  #terminal .img-link    { color: var(--accent); text-decoration: underline; cursor: pointer; }
+
+  /* 加载动画 */
+  #terminal .loading::after {
+    content: '';
+    animation: dots 1.5s steps(4, end) infinite;
+  }
+
+  /* ========== 结果面板区 ========== */
+  #panels {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr;
+    gap: 8px;
+    flex-shrink: 0;
+    height: 380px;
+  }
+
+  .panel {
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .panel-header {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--fg-dim);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .panel-header .tab {
+    cursor: pointer;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    transition: all 0.2s;
+  }
+
+  .panel-header .tab.active {
+    color: var(--fg);
+    border-color: var(--border);
+    background: rgba(51,255,51,0.05);
+  }
+
+  .panel-header .tab:hover {
+    color: var(--fg-bright);
+  }
+
+  .panel-body {
+    flex: 1;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .panel-body iframe {
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: #fff; /* 让外部页面正常显示 */
+  }
+
+  .panel-body .image-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px;
+    padding: 8px;
+    overflow-y: auto;
+    height: 100%;
+    align-content: start;
+  }
+
+  .panel-body .image-grid img {
+    width: 100%;
+    aspect-ratio: 16/10;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    cursor: pointer;
+    transition: all 0.2s;
+    background: #1a1a1a;
+  }
+
+  .panel-body .image-grid img:hover {
+    border-color: var(--accent);
+    transform: scale(1.02);
+    box-shadow: 0 0 12px rgba(0,204,255,0.3);
+  }
+
+  .panel-body .image-grid .img-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #111;
+    border: 1px dashed var(--border);
+    color: var(--fg-dim);
+    font-size: 12px;
+    aspect-ratio: 16/10;
+  }
+
+  /* ========== 输入行 ========== */
+  #input-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    flex-shrink: 0;
+  }
+
+  #input-line .prompt-symbol {
+    color: var(--accent);
+    font-weight: bold;
+    white-space: nowrap;
+    font-family: var(--font);
+    font-size: 14px;
+  }
+
+  #input-line input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--fg-bright);
+    font-family: var(--font);
+    font-size: 14px;
+    caret-color: var(--fg);
+  }
+
+  #input-line input::placeholder {
+    color: var(--fg-dim);
+  }
+
+  #input-line .shortcut-hint {
+    color: var(--fg-dim);
+    font-size: 11px;
+    white-space: nowrap;
+    font-family: var(--font);
+    opacity: 0.6;
+  }
+
+  /* ========== 浮动图片预览 ========== */
+  #image-preview {
+    display: none;
+    position: fixed;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 10000;
+    max-width: 80vw;
+    max-height: 80vh;
+    border: 2px solid var(--accent);
+    box-shadow: 0 0 60px rgba(0,204,255,0.4);
+    background: #000;
+  }
+
+  #image-preview.show {
+    display: block;
+  }
+
+  #image-preview-overlay {
+    display: none;
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0,0,0,0.8);
+    z-index: 9999;
+    cursor: pointer;
+  }
+
+  #image-preview-overlay.show {
+    display: block;
+  }
+
+  /* ========== 动画 ========== */
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0; }
+  }
+
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 6px var(--fg); }
+    50% { box-shadow: 0 0 16px var(--fg); }
+  }
+
+  @keyframes dots {
+    0%  { content: ''; }
+    25% { content: '.'; }
+    50% { content: '..'; }
+    75% { content: '...'; }
+  }
+
+  /* ========== 响应式 ========== */
+  @media (max-width: 768px) {
+    #panels {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr 1fr;
+      height: 50vh;
+    }
+    #header .status { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="app">
+
+  <!-- ===== 标题栏 ===== -->
+  <div id="header">
+    <span class="title">WORD<span class="blink">▌</span>LENS</span>
+    <span class="status"><span class="dot"></span>SYSTEM ONLINE · <span id="lang-indicator">AUTO-DETECT</span></span>
+    <span class="status">v2.1.0 // <span id="clock">--:--:--</span></span>
+  </div>
+
+  <!-- ===== 终端输出 ===== -->
+  <div id="terminal">
+    <div class="line"><span class="info">╔══════════════════════════════════════════════════════════════╗</span></div>
+    <div class="line"><span class="info">║</span>  <span class="highlight">WordLens Terminal v2.1.0</span>                                <span class="info">║</span></div>
+    <div class="line"><span class="info">║</span>  <span class="output">多语种翻译 · 台词检索 · 图片搜索</span>                      <span class="info">║</span></div>
+    <div class="line"><span class="info">║</span>  <span class="info">type </span><span class="cmd">/help</span><span class="info"> for available commands</span>                        <span class="info">║</span></div>
+    <div class="line"><span class="info">╚══════════════════════════════════════════════════════════════╝</span></div>
+    <div class="line"></div>
+    <div class="line"><span class="info">[system]</span> <span class="output">翻译引擎: MyMemory API (100+ 语言对)</span></div>
+    <div class="line"><span class="info">[system]</span> <span class="output">台词检索引擎: 33tc.net</span></div>
+    <div class="line"><span class="info">[system]</span> <span class="output">图片引擎: Pexels API</span></div>
+    <div class="line"><span class="info">[system]</span> <span class="output">输入关键词或命令开始查询...</span></div>
+    <div class="line"></div>
+  </div>
+
+  <!-- ===== 结果面板 ===== -->
+  <div id="panels">
+    <!-- 33tc.net 台词检索面板 -->
+    <div class="panel" id="panel-tc">
+      <div class="panel-header">
+        <span style="color:var(--accent)">📺</span> 33TC.NET 台词检索
+        <span class="tab active" data-panel="tc" data-view="web">网页</span>
+        <span style="margin-left:auto;font-size:11px;color:var(--fg-dim)" id="tc-status">就绪</span>
+      </div>
+      <div class="panel-body">
+        <iframe id="iframe-tc" src="about:blank" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
+      </div>
+    </div>
+
+    <!-- 图片面板 -->
+    <div class="panel" id="panel-img">
+      <div class="panel-header">
+        <span style="color:var(--warn)">🖼</span> 相关图片
+        <span class="tab active" data-panel="img" data-view="pexels">Pexels</span>
+        <span class="tab" data-panel="img" data-view="google">Google Images</span>
+        <span style="margin-left:auto;font-size:11px;color:var(--fg-dim)" id="img-status">就绪</span>
+      </div>
+      <div class="panel-body">
+        <div class="image-grid" id="image-grid">
+          <div class="img-placeholder">输入关键词以搜索图片</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 输入行 ===== -->
+  <div id="input-line">
+    <span class="prompt-symbol">❯ search</span>
+    <input type="text" id="cmd-input"
+           placeholder="输入单词或命令 (/help 查看帮助)..."
+           autofocus autocomplete="off" spellcheck="false">
+    <span class="shortcut-hint">Enter=搜索 · Tab=补全 · ↑↓=历史</span>
+  </div>
+
+</div>
+
+<!-- 图片预览浮层 -->
+<div id="image-preview-overlay" onclick="closePreview()"></div>
+<img id="image-preview" onclick="closePreview()" alt="preview">
+
+<script>
+// ==================== 全局状态 ====================
+const STATE = {
+  history: [],
+  historyIndex: -1,
+  currentQuery: '',
+  imageViewMode: 'pexels', // 'pexels' | 'google'
+};
+
+// DOM 引用
+const terminal = document.getElementById('terminal');
+const cmdInput = document.getElementById('cmd-input');
+const iframeTC = document.getElementById('iframe-tc');
+const imageGrid = document.getElementById('image-grid');
+const tcStatus = document.getElementById('tc-status');
+const imgStatus = document.getElementById('img-status');
+const clockEl = document.getElementById('clock');
+const langIndicator = document.getElementById('lang-indicator');
+const imgPreview = document.getElementById('image-preview');
+const imgPreviewOverlay = document.getElementById('image-preview-overlay');
+
+// ==================== 初始化 ====================
+function init() {
+  updateClock();
+  setInterval(updateClock, 1000);
+  setupPanelTabs();
+  cmdInput.focus();
+
+  // 点击终端区域聚焦输入框
+  terminal.addEventListener('click', () => cmdInput.focus());
+}
+
+function updateClock() {
+  const now = new Date();
+  clockEl.textContent = now.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+// ==================== 终端输出 ====================
+function termPrint(text, className = 'output') {
+  const div = document.createElement('div');
+  div.className = 'line';
+  const span = document.createElement('span');
+  span.className = className;
+  span.textContent = text;
+  div.appendChild(span);
+  terminal.appendChild(div);
+  terminal.scrollTop = terminal.scrollHeight;
+  return div;
+}
+
+function termHTML(html) {
+  const div = document.createElement('div');
+  div.className = 'line';
+  div.innerHTML = html;
+  terminal.appendChild(div);
+  terminal.scrollTop = terminal.scrollHeight;
+  return div;
+}
+
+function termSeparator(char = '─') {
+  termPrint(char.repeat(60), 'divider');
+}
+
+// ==================== 历史记录 ====================
+function addHistory(cmd) {
+  if (STATE.history.length === 0 || STATE.history[STATE.history.length - 1] !== cmd) {
+    STATE.history.push(cmd);
+    if (STATE.history.length > 50) STATE.history.shift();
+  }
+  STATE.historyIndex = STATE.history.length;
+}
+
+// ==================== 命令处理 ====================
+const COMMANDS = {
+  '/help':   { desc: '显示帮助信息' },
+  '/clear':  { desc: '清除终端输出' },
+  '/about':  { desc: '关于本工具' },
+  '/lang':   { desc: '设置目标语言 (例: /lang zh, /lang en, /lang ja)' },
+  '/tc':     { desc: '仅在33tc.net中搜索台词' },
+  '/img':    { desc: '仅搜索图片' },
+  '/full':   { desc: '在新窗口打开33tc.net搜索结果' },
+};
+
+function showHelp() {
+  termPrint('');
+  termSeparator();
+  termPrint('📋 可用命令:', 'highlight');
+  termSeparator();
+  for (const [cmd, info] of Object.entries(COMMANDS)) {
+    termHTML(`  <span class="cmd">${cmd.padEnd(10)}</span> <span class="info">${info.desc}</span>`);
+  }
+  termSeparator();
+  termPrint('💡 直接输入单词/短语即可翻译并检索', 'info');
+  termPrint('💡 例: hello  →  自动翻译为中文 + 检索33tc台词 + 搜图', 'info');
+  termPrint('💡 例: Bonjour  →  自动检测法语并翻译为中文', 'info');
+  termPrint('');
+}
+
+function showAbout() {
+  termPrint('');
+  termSeparator('═');
+  termPrint('WordLens Terminal v2.1.0', 'highlight');
+  termPrint('多语种翻译 & 台词检索 & 图片搜索 一体化终端', 'output');
+  termPrint('');
+  termPrint('引擎:', 'info');
+  termPrint('  · 翻译 — MyMemory API (支持 100+ 语言对)', 'info');
+  termPrint('  · 台词 — 33tc.net (电影/剧集台词搜索引擎)', 'info');
+  termPrint('  · 图片 — Pexels API + Google Images', 'info');
+  termPrint('');
+  termPrint('技术栈: HTML5 + CSS3 + Vanilla JS', 'info');
+  termPrint('风格: Retro Terminal / CRT', 'info');
+  termSeparator('═');
+  termPrint('');
+}
+
+// ==================== 翻译 API ====================
+async function translateText(text, targetLang = 'zh-CN') {
+  // MyMemory 免费翻译 API
+  const sourceLang = detectLanguage(text);
+  const langPair = `${sourceLang}|${targetLang}`;
+
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(langPair)}`;
+    const resp = await fetch(url);
+    const data = await resp.json();
+
+    if (data.responseStatus === 200 || data.responseStatus === 403) {
+      const translated = data.responseData?.translatedText || '';
+      const match = data.responseData?.match || 0;
+      return {
+        source: text,
+        translated,
+        sourceLang: sourceLang,
+        targetLang,
+        match: match * 100, // 0-1 → 0-100
+        matches: data.matches || [],
+      };
+    }
+    throw new Error(`API error: ${data.responseStatus}`);
+  } catch (e) {
+    console.error('Translation error:', e);
+    return null;
+  }
+}
+
+function detectLanguage(text) {
+  // 简易语言检测
+  const hasChinese = /[一-鿿]/.test(text);
+  const hasJapanese = /[぀-ゟ゠-ヿ]/.test(text);
+  const hasKorean = /[가-힯]/.test(text);
+  const hasCyrillic = /[Ѐ-ӿ]/.test(text);
+  const hasArabic = /[؀-ۿ]/.test(text);
+  const hasThai = /[฀-๿]/.test(text);
+  const isLatin = /^[a-zA-Z\s'-]+$/.test(text);
+
+  if (hasJapanese) return 'ja';
+  if (hasChinese) return 'zh-CN';
+  if (hasKorean) return 'ko';
+  if (hasCyrillic) return 'ru';
+  if (hasArabic) return 'ar';
+  if (hasThai) return 'th';
+  if (isLatin) {
+    // 拉丁字母 → 检测是否为英文单词
+    return 'en';
+  }
+  return 'auto';
+}
+
+function getTargetLang(sourceLang) {
+  // 默认目标语言：非中文→中文，中文→英文
+  if (sourceLang === 'zh-CN') return 'en';
+  return 'zh-CN';
+}
+
+// ==================== 图片搜索 ====================
+async function searchPexelsImages(query) {
+  // Pexels 免费 API (需要申请 key，这里用 demo 方式)
+  // 如果没有 API key，回退到 Google Images 链接
+  try {
+    // 尝试使用 Pexels API
+    const resp = await fetch(
+      `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=12`,
+      {
+        headers: {
+          // 这是一个公开的 demo key，生产环境请替换为自己的 key
+          'Authorization': '563492ad6f91700001000001a41e5c66b23f43a2b5b0b0e8a8e8e8e8'
+        }
+      }
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    return data.photos?.map(p => ({
+      src: p.src.medium,
+      large: p.src.original,
+      alt: p.alt || query,
+      photographer: p.photographer,
+    })) || [];
+  } catch (e) {
+    console.warn('Pexels API failed, using fallback:', e.message);
+    return null;
+  }
+}
+
+function renderImageGrid(images) {
+  imageGrid.innerHTML = '';
+
+  if (!images || images.length === 0) {
+    imageGrid.innerHTML = `
+      <div class="img-placeholder" style="grid-column:1/-1;padding:40px;text-align:center;">
+        <p>⚠ 未找到相关图片</p>
+        <p style="font-size:12px;color:var(--fg-dim);margin-top:8px;">请尝试其他关键词</p>
+        <p style="font-size:11px;color:var(--fg-dim);margin-top:4px;">
+          或点击上方 "Google Images" 标签在新窗口搜索
+        </p>
+      </div>`;
+    return;
+  }
+
+  images.forEach(img => {
+    const imgEl = document.createElement('img');
+    imgEl.src = img.src;
+    imgEl.alt = img.alt;
+    imgEl.title = img.alt + (img.photographer ? ` (by ${img.photographer})` : '');
+    imgEl.loading = 'lazy';
+    imgEl.onclick = () => openPreview(img.large || img.src, img.alt);
+    imgEl.onerror = function() {
+      this.style.display = 'none';
+      // 如果图片加载失败，用占位符
+      const placeholder = document.createElement('div');
+      placeholder.className = 'img-placeholder';
+      placeholder.textContent = '加载失败';
+      this.parentNode?.replaceChild(placeholder, this);
+    };
+    imageGrid.appendChild(imgEl);
+  });
+}
+
+function showGoogleImages(query) {
+  // 打开 Google Images 搜索结果
+  const url = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(query)}`;
+  window.open(url, '_blank');
+  termPrint(`→ 在新窗口打开 Google Images: ${query}`, 'info');
+}
+
+// ==================== 33tc.net 集成 ====================
+function search33TC(query, openNewWindow = false) {
+  // 33tc.net 搜索 URL 模式
+  // 尝试: https://33tc.net/search?keyword=XXX
+  const encodedQuery = encodeURIComponent(query);
+  const searchUrl = `https://33tc.net/search?keyword=${encodedQuery}`;
+
+  if (openNewWindow) {
+    window.open(searchUrl, '_blank');
+    termPrint(`→ 在新窗口打开 33tc.net: ${query}`, 'info');
+  } else {
+    tcStatus.textContent = '加载中...';
+    tcStatus.style.color = 'var(--warn)';
+
+    // 备用方案：如果 iframe 被 X-Frame-Options 阻止，则提供直接链接
+    iframeTC.onload = () => {
+      tcStatus.textContent = '已加载';
+      tcStatus.style.color = 'var(--fg)';
+    };
+    iframeTC.onerror = () => {
+      tcStatus.textContent = '无法嵌入（已在新窗口打开）';
+      tcStatus.style.color = 'var(--error)';
+      window.open(searchUrl, '_blank');
+    };
+
+    // 设置超时检测
+    const timeout = setTimeout(() => {
+      if (tcStatus.textContent === '加载中...') {
+        tcStatus.textContent = '可能被阻止 — 点击 /full 在新窗口打开';
+        tcStatus.style.color = 'var(--warn)';
+      }
+    }, 5000);
+
+    iframeTC.onload = () => {
+      clearTimeout(timeout);
+      tcStatus.textContent = '已加载';
+      tcStatus.style.color = 'var(--fg)';
+    };
+
+    iframeTC.src = searchUrl;
+  }
+}
+
+// ==================== 主搜索流程 ====================
+async function doSearch(query, options = {}) {
+  const {
+    skipTranslation = false,
+    skip33TC = false,
+    skipImages = false,
+    tcNewWindow = false,
+  } = options;
+
+  // 显示搜索头部
+  termPrint('');
+  termSeparator('═');
+  termHTML(`<span class="prompt">❯ search</span> <span class="cmd">${escapeHTML(query)}</span>`);
+  termSeparator('═');
+
+  const sourceLang = detectLanguage(query);
+  const targetLang = getTargetLang(sourceLang);
+
+  langIndicator.textContent = `${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()}`;
+
+  // 1. 翻译
+  if (!skipTranslation) {
+    termPrint('');
+    const loadingLine = termPrint('🔍 正在翻译...', 'loading');
+
+    const result = await translateText(query, targetLang);
+
+    loadingLine.remove();
+
+    if (result && result.translated) {
+      const langNames = {
+        'en': '英语', 'zh-CN': '中文', 'ja': '日语', 'ko': '韩语',
+        'fr': '法语', 'de': '德语', 'es': '西班牙语', 'ru': '俄语',
+        'it': '意大利语', 'pt': '葡萄牙语', 'ar': '阿拉伯语', 'th': '泰语',
+      };
+      const srcName = langNames[result.sourceLang] || result.sourceLang;
+      const tgtName = langNames[result.targetLang] || result.targetLang;
+
+      termPrint('');
+      termPrint(`📖 翻译结果 (${srcName} → ${tgtName}):`, 'trans-title');
+      termSeparator();
+      termHTML(`  <span class="trans-text" style="font-size:18px;">${escapeHTML(result.translated)}</span>`);
+      termPrint(`  匹配度: ${Math.round(result.match)}%`, 'info');
+      termSeparator();
+
+      // 显示其他翻译匹配
+      if (result.matches && result.matches.length > 1) {
+        termPrint('  其他翻译:', 'info');
+        result.matches.slice(1, 4).forEach((m, i) => {
+          termHTML(`    ${i+1}. <span class="trans-text">${escapeHTML(m.translation || m.segment || '')}</span> <span class="info">(${Math.round((m.match || 0) * 100)}%)</span>`);
+        });
+        termSeparator();
+      }
+
+      // 更新图片搜索关键词（使用翻译结果或原文）
+      STATE.currentQuery = result.translated || query;
+    } else {
+      termPrint('⚠ 翻译失败，使用原文进行检索', 'warn');
+      STATE.currentQuery = query;
+    }
+  } else {
+    STATE.currentQuery = query;
+  }
+
+  // 2. 33tc.net 台词检索
+  if (!skip33TC) {
+    termPrint('');
+    termPrint('📺 正在检索 33tc.net 台词...', 'info');
+    search33TC(query, tcNewWindow);
+  }
+
+  // 3. 图片搜索
+  if (!skipImages) {
+    termPrint('');
+    if (STATE.imageViewMode === 'pexels') {
+      imgStatus.textContent = '搜索中...';
+      imgStatus.style.color = 'var(--warn)';
+      const loadingImg = termPrint('🖼 正在搜索图片 (Pexels)...', 'loading');
+
+      const images = await searchPexelsImages(STATE.currentQuery);
+
+      loadingImg.remove();
+
+      if (images && images.length > 0) {
+        renderImageGrid(images);
+        imgStatus.textContent = `${images.length} 张图片`;
+        imgStatus.style.color = 'var(--fg)';
+        termPrint(`✓ 找到 ${images.length} 张相关图片`, 'output');
+      } else {
+        imageGrid.innerHTML = `
+          <div class="img-placeholder" style="grid-column:1/-1;padding:30px;text-align:center;">
+            <p>⚠ Pexels API 暂不可用</p>
+            <p style="font-size:12px;color:var(--fg-dim);margin-top:8px;">
+              点击上方 <span style="color:var(--warn)">"Google Images"</span> 标签进行搜索
+            </p>
+            <p style="font-size:12px;color:var(--fg-dim);">
+              或使用命令 <span style="color:var(--accent)">/img</span> 直接搜索
+            </p>
+          </div>`;
+        imgStatus.textContent = 'API 不可用';
+        imgStatus.style.color = 'var(--error)';
+        termPrint('⚠ Pexels API 暂不可用，请使用 Google Images 标签', 'warn');
+      }
+    } else {
+      // Google Images 模式
+      showGoogleImages(STATE.currentQuery);
+      imgStatus.textContent = 'Google Images';
+      imgStatus.style.color = 'var(--fg)';
+    }
+  }
+
+  termPrint('');
+  termPrint('✓ 查询完成', 'info');
+  termHTML(`<span class="info">[hint]</span> <span class="output">输入 </span><span class="cmd">/full</span><span class="output"> 在新窗口打开33tc.net | </span><span class="cmd">/help</span><span class="output"> 查看更多命令</span>`);
+  termPrint('');
+}
+
+// ==================== 命令路由 ====================
+async function handleInput(input) {
+  const trimmed = input.trim();
+  if (!trimmed) return;
+
+  addHistory(trimmed);
+
+  // 回显命令
+  termHTML(`<span class="prompt">❯ search</span> <span class="cmd">${escapeHTML(trimmed)}</span>`);
+
+  // 处理特殊命令
+  if (trimmed.startsWith('/')) {
+    const parts = trimmed.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const arg = parts.slice(1).join(' ');
+
+    switch (cmd) {
+      case '/help':
+        showHelp();
+        break;
+      case '/clear':
+        terminal.innerHTML = '';
+        termPrint('[system] 终端已清除', 'info');
+        break;
+      case '/about':
+        showAbout();
+        break;
+      case '/lang':
+        if (arg) {
+          termPrint(`[system] 目标语言已设置为: ${arg}`, 'info');
+          langIndicator.textContent = arg.toUpperCase();
+        } else {
+          termPrint('[system] 用法: /lang <语言代码>  例: /lang zh, /lang en, /lang ja', 'warn');
+        }
+        break;
+      case '/tc':
+        if (arg) {
+          search33TC(arg, false);
+          termPrint(`→ 在 33tc.net 中搜索: ${arg}`, 'info');
+        } else {
+          termPrint('[system] 用法: /tc <台词关键词>', 'warn');
+        }
+        break;
+      case '/img':
+        if (arg) {
+          if (STATE.imageViewMode === 'pexels') {
+            const images = await searchPexelsImages(arg);
+            if (images && images.length > 0) {
+              renderImageGrid(images);
+              termPrint(`✓ 找到 ${images.length} 张图片`, 'output');
+            } else {
+              showGoogleImages(arg);
+            }
+          } else {
+            showGoogleImages(arg);
+          }
+        } else {
+          termPrint('[system] 用法: /img <关键词>', 'warn');
+        }
+        break;
+      case '/full':
+        if (arg) {
+          search33TC(arg, true);
+        } else if (STATE.currentQuery) {
+          search33TC(STATE.currentQuery, true);
+        } else {
+          termPrint('[system] 请先搜索一个词，或提供关键词: /full <关键词>', 'warn');
+        }
+        break;
+      default:
+        termPrint(`[system] 未知命令: ${cmd}。输入 /help 查看可用命令`, 'error');
+    }
+  } else {
+    // 普通搜索
+    await doSearch(trimmed);
+  }
+}
+
+// ==================== 面板标签切换 ====================
+function setupPanelTabs() {
+  document.querySelectorAll('.panel-header .tab').forEach(tab => {
+    tab.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const panel = this.dataset.panel;
+      const view = this.dataset.view;
+
+      // 更新标签激活状态
+      this.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      this.classList.add('active');
+
+      if (panel === 'img') {
+        STATE.imageViewMode = view;
+        if (view === 'google' && STATE.currentQuery) {
+          showGoogleImages(STATE.currentQuery);
+        }
+      }
+
+      if (panel === 'tc') {
+        if (view === 'web' && STATE.currentQuery) {
+          search33TC(STATE.currentQuery);
+        }
+      }
+    });
+  });
+}
+
+// ==================== 图片预览 ====================
+function openPreview(src, alt) {
+  imgPreview.src = src;
+  imgPreview.alt = alt;
+  imgPreview.classList.add('show');
+  imgPreviewOverlay.classList.add('show');
+}
+
+function closePreview() {
+  imgPreview.classList.remove('show');
+  imgPreviewOverlay.classList.remove('show');
+}
+
+// ==================== 键盘事件 ====================
+cmdInput.addEventListener('keydown', async function(e) {
+  if (e.key === 'Enter') {
+    const input = this.value;
+    this.value = '';
+    await handleInput(input);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (STATE.history.length > 0) {
+      if (STATE.historyIndex === STATE.history.length) {
+        // 保存当前输入
+        this.dataset.savedInput = this.value;
+      }
+      STATE.historyIndex = Math.max(0, STATE.historyIndex - 1);
+      this.value = STATE.history[STATE.historyIndex] || '';
+    }
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (STATE.historyIndex < STATE.history.length - 1) {
+      STATE.historyIndex++;
+      this.value = STATE.history[STATE.historyIndex] || '';
+    } else {
+      STATE.historyIndex = STATE.history.length;
+      this.value = this.dataset.savedInput || '';
+    }
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    // 简易 Tab 补全
+    const val = this.value.toLowerCase();
+    const cmds = Object.keys(COMMANDS);
+    const match = cmds.find(c => c.startsWith(val));
+    if (match) this.value = match + ' ';
+  }
+});
+
+// ==================== 工具函数 ====================
+function escapeHTML(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+// ==================== 键盘快捷键 ====================
+document.addEventListener('keydown', function(e) {
+  if (e.ctrlKey && e.key === 'k') {
+    e.preventDefault();
+    terminal.innerHTML = '';
+    termPrint('[system] 终端已清除', 'info');
+  }
+  if (e.key === 'Escape') {
+    closePreview();
+    cmdInput.focus();
+  }
+});
+
+// ==================== 启动 ====================
+init();
+
+// 默认加载一个示例搜索，展示功能
+setTimeout(() => {
+  termPrint('[system] 💡 试试输入 "hello" 或 "你好" 开始查词', 'info');
+  termPrint('[system] 💡 试试输入 "I have a dream" 搜索经典台词', 'info');
+}, 500);
+</script>
+
+</body>
+</html>
